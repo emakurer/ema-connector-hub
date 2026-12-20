@@ -1,0 +1,17 @@
+{
+  "name": "ema-kurer-zapier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Official EMA Kurer ApS Zapier integration (api.emakurer.dk/api/v1)",
+  "author": "EMA Kurer ApS",
+  "main": "index.js",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zapier-platform-core": "^15.12.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.1"
+  }
+}

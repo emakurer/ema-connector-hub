@@ -1,0 +1,11 @@
+services:
+  ema-connector-hub:
+    build: .
+    container_name: ema-connector-hub
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3095:3095"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
