@@ -1,9 +1,9 @@
 {
   "name": "@ema/universal-connector-hub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "EMA Kurer ApS — Multi-tenant Universal E-Commerce Connector Hub (Wave 3A)",
+  "description": "EMA Kurer ApS — Multi-tenant Universal E-Commerce Connector Hub (Wave 3A + Wave 4)",
   "author": "EMA Kurer ApS",
   "scripts": {
     "typecheck": "tsc --noEmit",

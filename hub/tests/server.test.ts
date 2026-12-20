@@ -39,6 +39,29 @@ beforeAll(async () => {
         { status: 200 },
       );
     }
+    if (url.includes("dw.mock.dk/dwapi/ecommerce/orders") && method === "GET") {
+      return new Response(
+        JSON.stringify({
+          Orders: [
+            {
+              Id: "DW-SYNC-1",
+              OrderNumber: "DW-1001",
+              ShippingMethod: { Name: "EMA Kurer" },
+              DeliveryName: "Hanne Bruun",
+              DeliveryAddress: "Hovedgaden 12",
+              DeliveryZip: "2630",
+              DeliveryCity: "Taastrup",
+              DeliveryCountryCode: "DK",
+              Weight: 1.5,
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("dw.mock.dk/dwapi/ecommerce/orders/") && method === "PATCH") {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
     return new Response("{}", { status: 200 });
   };
 
@@ -64,7 +87,7 @@ afterAll(async () => {
 });
 
 describe("EMA Universal Connector Hub HTTP Server", () => {
-  it("exposes /health with all 7 Wave 3A platforms", async () => {
+  it("exposes /health with all 17 platforms (Wave 3A + Wave 4)", async () => {
     const res = await fetch(`${baseUrl}/health`);
     expect(res.status).toBe(200);
     const json = (await res.json()) as { ok: boolean; platforms: Array<{ id: string }> };
@@ -77,19 +100,48 @@ describe("EMA Universal Connector Hub HTTP Server", () => {
       "ecwid",
       "squarespace",
       "onecom",
+      "dynamicweb",
+      "umbraco",
+      "nopcommerce",
+      "abicart",
+      "mystore",
+      "bigcartel",
+      "shopwired",
+      "thirtybees",
+      "virtuemart",
+      "magento1",
     ]);
   });
 
-  it("manages multi-tenant configs, processes signed webhooks, serves Ecwid live rates, polling sync, and PDF labels", async () => {
-    // Unauthorized tenant create rejected
+  it("serves Danish setup UI (/setup) and /platforms setup guides", async () => {
+    const uiRes = await fetch(`${baseUrl}/setup`);
+    expect(uiRes.status).toBe(200);
+    const html = await uiRes.text();
+    expect(html).toContain("Tilslut din webshop på 3 enkle trin");
+    expect(html).toContain("Test forbindelse");
+    expect(html).toContain("kontakt@emakurer.dk");
+    expect(html).toContain("emakurer.dk");
+
+    const platRes = await fetch(`${baseUrl}/platforms`);
+    expect(platRes.status).toBe(200);
+    const platJson = (await platRes.json()) as { ok: boolean; platforms: Array<{ id: string; steps: string[] }> };
+    expect(platJson.ok).toBe(true);
+    expect(platJson.platforms).toHaveLength(17);
+  });
+
+  it("manages multi-tenant configs, processes signed webhooks, serves Ecwid live rates, polling sync, connection tests, and PDF labels", async () => {
+    // Unauthorized tenant create rejected with friendly Danish message
     const unauth = await fetch(`${baseUrl}/tenants`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     expect(unauth.status).toBe(401);
+    const unauthJson = (await unauth.json()) as { message: string };
+    expect(unauthJson.message).toContain("opsætningskode");
 
-    // Create Shoporama, Ecwid and One.com tenants
+    // Create Shoporama, Ecwid, One.com and DynamicWeb tenants
     for (const t of [
       { id: "sh1", name: "Min Shoporama", platform: "shoporama", emaApiKey: "ema_k1", webhookSecret: "sec1", shippingMethodName: "EMA Kurer" },
       { id: "ec1", name: "Min Ecwid", platform: "ecwid", emaApiKey: "ema_k2", shippingPriceDkk: 45, freeShippingThresholdDkk: 400 },
       { id: "one1", name: "Min One.com", platform: "onecom", emaApiKey: "ema_k3", shippingMethodName: "EMA Kurer", credentials: { accessToken: "t", apiBaseUrl: "https://mock.one/api/v2" } },
+      { id: "dw1", name: "Min DynamicWeb", platform: "dynamicweb", emaApiKey: "ema_k4", webhookSecret: "dw_sec", shippingMethodName: "EMA Kurer", credentials: { shopUrl: "https://dw.mock.dk", accessToken: "dw_t" } },
     ]) {
       const r = await fetch(`${baseUrl}/tenants`, {
         method: "POST",
@@ -126,6 +178,33 @@ describe("EMA Universal Connector Hub HTTP Server", () => {
     });
     const wh2Json = (await wh2.json()) as { results: Array<{ status: string }> };
     expect(wh2Json.results[0].status).toBe("duplicate");
+
+    // Wave 4 DynamicWeb polling sync + tracking writeback + connection test
+    const dwTestRes = await fetch(`${baseUrl}/tenants/dw1/test`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin_tok" },
+    });
+    expect(dwTestRes.status).toBe(200);
+    const dwTestJson = (await dwTestRes.json()) as { ok: boolean; message: string };
+    expect(dwTestJson.ok).toBe(true);
+    expect(dwTestJson.message).toContain("DynamicWeb");
+
+    const preSaveTest = await fetch(`${baseUrl}/test-connection`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin_tok", "Content-Type": "application/json" },
+      body: JSON.stringify({ platform: "dynamicweb", credentials: { shopUrl: "https://dw.mock.dk", accessToken: "dw_t" } }),
+    });
+    expect(preSaveTest.status).toBe(200);
+
+    const dwSyncRes = await fetch(`${baseUrl}/sync/dw1`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin_tok" },
+    });
+    expect(dwSyncRes.status).toBe(200);
+    const dwSyncJson = (await dwSyncRes.json()) as { fetched: number; results: Array<{ status: string; order?: { writtenBack: boolean } }> };
+    expect(dwSyncJson.fetched).toBe(1);
+    expect(dwSyncJson.results[0].status).toBe("created");
+    expect(dwSyncJson.results[0].order?.writtenBack).toBe(true);
 
     // Ecwid live checkout rate
     const rateRes = await fetch(`${baseUrl}/rates/ecwid/ec1`, {

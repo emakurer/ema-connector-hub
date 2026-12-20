@@ -1,5 +1,5 @@
 import express, { type Express, type Request, type Response } from "express";
-import { getAdapter, listAdapters, type IncomingWebhook } from "./adapters/index.js";
+import { getAdapter, listAdapters, listSetupGuides, type IncomingWebhook } from "./adapters/index.js";
 import {
   createEmaClient,
   ingestOrder,
@@ -9,6 +9,7 @@ import {
   type TenantConfig,
   type TenantStore,
 } from "./core/index.js";
+import { renderSetupPageHtml } from "./setup-page.js";
 
 export interface HubServerOptions {
   tenantStore: TenantStore;
@@ -43,21 +44,87 @@ export function createHubApp(options: HubServerOptions): Express {
       adminToken,
     );
     if (!ok) {
-      res.status(401).json({ ok: false, error: "Unauthorized" });
+      res.status(401).json({
+        ok: false,
+        error: "Unauthorized",
+        message: "Du mangler en gyldig opsætningskode. Tjek din kode fra EMA Kurer og prøv igen.",
+      });
       return false;
     }
     return true;
   }
+
+  // Merchant-friendly Danish setup UI
+  app.get("/", (_req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.send(renderSetupPageHtml());
+  });
+
+  app.get("/setup", (_req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.send(renderSetupPageHtml());
+  });
 
   // Health & supported platforms
   app.get("/health", (_req, res) => {
     res.json({
       ok: true,
       service: "ema-universal-connector-hub",
-      version: "1.0.0",
+      version: "1.1.0",
       platforms: listAdapters(),
       tenants: options.tenantStore.list().length,
     });
+  });
+
+  // Danish setup guides & field specifications for all platforms
+  app.get("/platforms", (_req, res) => {
+    res.json({
+      ok: true,
+      platforms: listSetupGuides(),
+    });
+  });
+
+  // Pre-save "Test forbindelse" endpoint for setup UI
+  app.post("/test-connection", async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const body = (req.body ?? {}) as { platform?: string; credentials?: Record<string, string> };
+    const adapter = body.platform ? getAdapter(body.platform) : undefined;
+    if (!adapter) {
+      res.status(400).json({
+        ok: false,
+        error: `Unsupported platform: ${body.platform ?? ""}`,
+        message: "Vælg venligst et gyldigt webshopsystem fra listen.",
+      });
+      return;
+    }
+    const tempTenant: TenantConfig = {
+      id: "connection-test",
+      name: "Forbindelsestest",
+      platform: adapter.id,
+      emaApiKey: "",
+      credentials: body.credentials ?? {},
+      createdAt: "",
+      updatedAt: "",
+    };
+    if (!adapter.testConnection) {
+      const hasCreds = Object.values(tempTenant.credentials).some((v) => String(v ?? "").trim().length > 0);
+      res.status(hasCreds ? 200 : 400).json({
+        ok: hasCreds,
+        message: hasCreds
+          ? `Oplysningerne til ${adapter.displayName} ser klar ud!`
+          : `Indtast venligst dine oplysninger til ${adapter.displayName} først.`,
+      });
+      return;
+    }
+    try {
+      const result = await adapter.testConnection(tempTenant, fetchImpl);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch {
+      res.status(502).json({
+        ok: false,
+        message: `Vi kunne ikke få kontakt til din ${adapter.displayName}-webshop. Tjek adressen og prøv igen.`,
+      });
+    }
   });
 
   // Multi-tenant management (admin-authenticated)
@@ -80,11 +147,19 @@ export function createHubApp(options: HubServerOptions): Express {
     if (!requireAdmin(req, res)) return;
     const body = req.body as Partial<TenantConfig> | undefined;
     if (!body?.id || !body?.name || !body?.platform || !body?.emaApiKey) {
-      res.status(400).json({ ok: false, error: "Missing required fields: id, name, platform, emaApiKey" });
+      res.status(400).json({
+        ok: false,
+        error: "Missing required fields: id, name, platform, emaApiKey",
+        message: "Udfyld venligst butiksnavn, webshopsystem og din EMA Kurer-nøgle.",
+      });
       return;
     }
     if (!getAdapter(body.platform)) {
-      res.status(400).json({ ok: false, error: `Unsupported platform: ${body.platform}` });
+      res.status(400).json({
+        ok: false,
+        error: `Unsupported platform: ${body.platform}`,
+        message: "Det valgte webshopsystem er ikke genkendt. Vælg venligst fra listen.",
+      });
       return;
     }
     const saved = options.tenantStore.upsert({
@@ -105,6 +180,37 @@ export function createHubApp(options: HubServerOptions): Express {
     res.status(201).json({ ok: true, tenant: { id: saved.id, name: saved.name, platform: saved.platform } });
   });
 
+  app.post("/tenants/:tenantId/test", async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const tenant = options.tenantStore.get(String(req.params.tenantId ?? ""));
+    if (!tenant) {
+      res.status(404).json({
+        ok: false,
+        error: "Tenant not found",
+        message: "Vi kunne ikke finde den valgte webshop.",
+      });
+      return;
+    }
+    const adapter = getAdapter(tenant.platform);
+    if (!adapter) {
+      res.status(400).json({ ok: false, message: "Webshopsystemet blev ikke fundet." });
+      return;
+    }
+    if (!adapter.testConnection) {
+      res.json({ ok: true, message: `Forbindelsen til ${adapter.displayName} er gemt og klar.` });
+      return;
+    }
+    try {
+      const result = await adapter.testConnection(tenant, fetchImpl);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch {
+      res.status(502).json({
+        ok: false,
+        message: `Vi kunne ikke få kontakt til din ${adapter.displayName}-webshop. Tjek adressen og prøv igen.`,
+      });
+    }
+  });
+
   app.delete("/tenants/:tenantId", (req, res) => {
     if (!requireAdmin(req, res)) return;
     const deleted = options.tenantStore.delete(String(req.params.tenantId ?? ""));
@@ -114,15 +220,23 @@ export function createHubApp(options: HubServerOptions): Express {
   // Shared webhook handler (supports POST and GET — Quickbutik uses GET webhooks)
   async function handleWebhook(req: Request, res: Response) {
     const platform = String(req.params.platform ?? "");
-    const tenantId = String(String(req.params.tenantId ?? "") ?? "");
+    const tenantId = String(req.params.tenantId ?? "");
     const adapter = getAdapter(platform);
     if (!adapter) {
-      res.status(404).json({ ok: false, error: `Unknown platform: ${platform}` });
+      res.status(404).json({
+        ok: false,
+        error: `Unknown platform: ${platform}`,
+        message: "Ukendt webshopsystem.",
+      });
       return;
     }
     const tenant = options.tenantStore.get(tenantId);
     if (!tenant || tenant.platform !== adapter.id) {
-      res.status(404).json({ ok: false, error: "Tenant not found" });
+      res.status(404).json({
+        ok: false,
+        error: "Tenant not found",
+        message: "Webshoppen blev ikke fundet.",
+      });
       return;
     }
 
@@ -138,7 +252,11 @@ export function createHubApp(options: HubServerOptions): Express {
     };
 
     if (!adapter.verifyWebhook(incoming, tenant)) {
-      res.status(401).json({ ok: false, error: "Invalid webhook signature" });
+      res.status(401).json({
+        ok: false,
+        error: "Invalid webhook signature",
+        message: "Sikkerhedstjekket fejlede. Tjek at din hemmelige nøgle stemmer overens.",
+      });
       return;
     }
 
@@ -197,17 +315,21 @@ export function createHubApp(options: HubServerOptions): Express {
     });
   });
 
-  // Manual/scheduled polling sync endpoint for polling-capable adapters (HostedShop, DanDomain Classic, Shoporama, Quickbutik, One.com)
+  // Manual/scheduled polling sync endpoint for all polling-capable adapters
   app.post("/sync/:tenantId", async (req, res) => {
     if (!requireAdmin(req, res)) return;
     const tenant = options.tenantStore.get(String(req.params.tenantId ?? ""));
     if (!tenant) {
-      res.status(404).json({ ok: false, error: "Tenant not found" });
+      res.status(404).json({ ok: false, error: "Tenant not found", message: "Webshoppen blev ikke fundet." });
       return;
     }
     const adapter = getAdapter(tenant.platform);
     if (!adapter?.fetchPendingOrders) {
-      res.status(400).json({ ok: false, error: `Platform ${tenant.platform} does not support polling sync` });
+      res.status(400).json({
+        ok: false,
+        error: `Platform ${tenant.platform} does not support polling sync`,
+        message: "Dette webshopsystem sender ordrer automatisk og behøver ikke manuel synkronisering.",
+      });
       return;
     }
     const orders = await adapter.fetchPendingOrders(tenant, fetchImpl);
@@ -230,7 +352,7 @@ export function createHubApp(options: HubServerOptions): Express {
     if (!requireAdmin(req, res)) return;
     const tenant = options.tenantStore.get(String(req.params.tenantId ?? ""));
     if (!tenant) {
-      res.status(404).json({ ok: false, error: "Tenant not found" });
+      res.status(404).json({ ok: false, error: "Tenant not found", message: "Webshoppen blev ikke fundet." });
       return;
     }
     const format = req.params.format === "zpl" ? "zpl" : "pdf";

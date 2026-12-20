@@ -1,4 +1,4 @@
-import type { NormalizedOrder, PlatformId, StoredOrder, TenantConfig } from "../core/index.js";
+import { verifyBearerOrQueryToken, verifyHmacSha256, type NormalizedOrder, type PlatformId, type StoredOrder, type TenantConfig } from "../core/index.js";
 
 export interface IncomingWebhook {
   rawBody: string;
@@ -24,6 +24,32 @@ export interface LiveRateOption {
   currency: "DKK";
 }
 
+export interface ConnectionTestResult {
+  ok: boolean;
+  message: string;
+  httpStatus?: number;
+}
+
+export interface PlatformFieldSpec {
+  key: string;
+  label: string;
+  placeholder: string;
+  required: boolean;
+  secret?: boolean;
+  helpText?: string;
+}
+
+export interface PlatformSetupGuide {
+  id: PlatformId;
+  displayName: string;
+  shortDescription: string;
+  steps: [string, string, string];
+  fields: PlatformFieldSpec[];
+  supportsWebhook: boolean;
+  supportsPolling: boolean;
+  supportsTrackingWriteback: boolean;
+}
+
 export interface PlatformAdapter {
   readonly id: PlatformId;
   readonly displayName: string;
@@ -33,6 +59,7 @@ export interface PlatformAdapter {
   fetchPendingOrders?(tenant: TenantConfig, fetchImpl: typeof fetch): Promise<NormalizedOrder[]>;
   writeBackTracking?(tenant: TenantConfig, order: NormalizedOrder, stored: StoredOrder, fetchImpl: typeof fetch): Promise<boolean>;
   calculateLiveRates?(req: LiveRateRequest, tenant: TenantConfig, now?: Date): LiveRateOption[];
+  testConnection?(tenant: TenantConfig, fetchImpl: typeof fetch): Promise<ConnectionTestResult>;
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
@@ -79,4 +106,44 @@ export function getHeader(headers: Record<string, string | undefined>, name: str
     if (k.toLowerCase() === lower) return v;
   }
   return undefined;
+}
+
+export function verifySignatureOrToken(
+  req: IncomingWebhook,
+  secret: string | undefined,
+  signatureHeaders: string[],
+): boolean {
+  if (!secret) return true;
+  for (const headerName of signatureHeaders) {
+    const sig = getHeader(req.headers, headerName);
+    if (sig) {
+      if (verifyHmacSha256(req.rawBody, sig, secret, "hex") || verifyHmacSha256(req.rawBody, sig, secret, "base64")) {
+        return true;
+      }
+      return false;
+    }
+  }
+  return verifyBearerOrQueryToken(getHeader(req.headers, "authorization"), req.query.token, secret);
+}
+
+export function normalizeWeightKg(rawWeight: number | null, assumeGramsAbove = 50): number | null {
+  if (rawWeight === null || rawWeight <= 0) return null;
+  return rawWeight > assumeGramsAbove ? Math.round((rawWeight / 1000) * 1000) / 1000 : rawWeight;
+}
+
+export function friendlyHttpErrorDa(status: number, platformName: string): string {
+  if (status === 401 || status === 403) {
+    return `Vi kunne ikke logge ind på din ${platformName}-webshop. Tjek at adgangsnøglen er kopieret helt og har adgang til ordrer.`;
+  }
+  if (status === 404) {
+    return `Vi kunne ikke finde din ${platformName}-webshop på den indtastede adresse. Tjek at webshop-adressen er rigtig.`;
+  }
+  if (status >= 500) {
+    return `Din ${platformName}-webshop svarede ikke lige nu. Prøv igen om et øjeblik.`;
+  }
+  return `Forbindelsen til ${platformName} mislykkedes (kode ${status}). Tjek dine oplysninger og prøv igen.`;
+}
+
+export function basicAuthHeader(user: string, pass = ""): string {
+  return `Basic ${Buffer.from(`${user}:${pass}`, "utf8").toString("base64")}`;
 }

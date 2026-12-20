@@ -11,7 +11,17 @@ export type PlatformId =
   | "quickbutik"
   | "ecwid"
   | "squarespace"
-  | "onecom";
+  | "onecom"
+  | "dynamicweb"
+  | "umbraco"
+  | "nopcommerce"
+  | "abicart"
+  | "mystore"
+  | "bigcartel"
+  | "shopwired"
+  | "thirtybees"
+  | "virtuemart"
+  | "magento1";
 
 export interface EmaShipmentInput {
   orderReference: string;
