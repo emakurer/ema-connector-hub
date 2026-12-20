@@ -24,7 +24,7 @@ module.exports = {
   noun: "Parcel Status",
   display: {
     label: "Parcel Status Updated",
-    description: "Trigger når en EMA Kurer-pakke oprettes eller skifter status for et ordrenummer.",
+    description: "Triggers when an EMA Kurer parcel is created or changes status for an order number.",,
   },
   operation: {
     inputFields: [{ key: "orderReference", label: "Ordrenummer", type: "string", required: true }],
